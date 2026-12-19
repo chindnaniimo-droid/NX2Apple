@@ -42,7 +42,7 @@ on:
           - "off"
           - "on (PNG skins from Documents/skin)"
       skin_icons:
-        description: "Built-in skins only: icons per key, e.g. a=throttle,b=brake,x=clutch,y=rider,zr=target (icons: throttle brake clutch rider target; blank = letters)"
+        description: "Built-in skins only. Type mxgp3 for the MXGP3 icon set, or your own, e.g. zr=throttle,zl=brake,a=brake_rear+ (blank = letters)"
         required: false
         type: string
         default: ""
@@ -354,8 +354,10 @@ jobs:
                   if (!img || CGRectIsNull(r) || CGRectIsEmpty(r)) continue;
                   BOOL fresh = skinLayerNamed(_key[b], @"dmskin", NO) == nil;
                   CALayer *s = skinLayerNamed(_key[b], @"dmskin", YES);
-                  if (fresh) s.contents = (__bridge id)img.CGImage;
-                  skinPlace(s, r);
+                  if (fresh) { s.contents = (__bridge id)img.CGImage; s.contentsGravity = kCAGravityResizeAspect; }
+                  // the picture is not stretched to the old shape: it sits in a square centred on that shape (10% larger, room for glow)
+                  CGFloat sd = MAX(r.size.width, r.size.height) * 1.1;
+                  skinPlace(s, CGRectMake(CGRectGetMidX(r) - sd / 2, CGRectGetMidY(r) - sd / 2, sd, sd));
               }
               UIImage *dp = skinImage(@"dpad");
               if (dp) {
@@ -480,10 +482,14 @@ jobs:
           """Glass-bezel / red-neon / carbon-fibre touch-control skin for nxnative's PNG skin loader.
 
               python3 make_skin_moto.py [output_dir] [--accent red|blue|green|orange|purple]
-                                        [--icons "a=throttle,b=brake,x=clutch,y=rider,zr=target"]
+                                        [--icons "mxgp3"]   or   [--icons "a=brake+,zr=throttle,dpad_down=respawn"]
 
-          icons (optional, per key): throttle brake clutch rider target camera pause
-          keys: a b x y l3 r3 zl zr l r      (keys without an icon get their letter)
+          icons: throttle brake clutch rider target camera pause minus gear_up gear_down look_back rewind respawn
+                 a trailing + keeps the key's letter above the icon (a=brake+)
+          keys:  a b x y l3 r3 zl zr l r plus minus dpad_up dpad_down dpad_left dpad_right
+          presets: mxgp3 = ZR throttle, ZL front brake, A rear brake, X gear up, B gear down, Y look back,
+                   L clutch, R rewind, D-pad down respawn, + pause
+          Keys without an icon get their letter.
 
           Needs: pillow, numpy, scipy.  All art is drawn here: original shapes, letters and
           simple icons, no game logos.  File names and sizes match patch_touch_skin.py.
@@ -512,12 +518,20 @@ jobs:
           icon_arg = opt("--icons", "")
           OUT = Path(argv[0] if argv else "skin_moto")
           OUT.mkdir(parents=True, exist_ok=True)
+          PRESETS = {
+              "mxgp3": {"zr": "throttle", "zl": "brake", "a": "brake_rear+", "x": "gear_up+", "b": "gear_down+",
+                        "y": "look_back+", "l": "clutch", "r": "rewind", "dpad_down": "respawn",
+                        "plus": "pause", "minus": "minus"},
+          }
           ICONS = {}
           for part in icon_arg.split(","):
-              if "=" in part:
+              part = part.strip().lower()
+              if part in PRESETS:
+                  ICONS.update(PRESETS[part])
+              elif "=" in part:
                   k, v = part.split("=", 1)
-                  if v.strip().lower() not in ("", "none", "letter"):
-                      ICONS[k.strip().lower()] = v.strip().lower()
+                  if v.strip() not in ("", "none", "letter"):
+                      ICONS[k.strip()] = v.strip()
 
           ACCENTS = {  # (bright, mid, dark)
               "red": ((255, 110, 112), (238, 36, 48), (120, 10, 24)),
@@ -1006,17 +1020,162 @@ jobs:
               finish(Image.alpha_composite(k, img), "stick_knob", w, h, pressed)
 
 
+
+          # ======================================================================
+          #  extra icons (gear, look back, rewind, respawn, minus, brake pedal)
+          # ======================================================================
+          def arc_arrow(d, k, cx, cy, r, a0, a1, width):
+              d.arc([(cx - r) * k, (cy - r) * k, (cx + r) * k, (cy + r) * k], a0, a1, fill=255, width=int(width * k))
+              a = math.radians(a1)
+              px, py = cx + r * math.cos(a), cy + r * math.sin(a)
+              tx, ty = -math.sin(a), math.cos(a)
+              nx, ny = math.cos(a), math.sin(a)
+              h = width * 1.9
+              d.polygon([((px + tx * h * 1.5) * k, (py + ty * h * 1.5) * k),
+                         ((px + nx * h) * k, (py + ny * h) * k),
+                         ((px - nx * h) * k, (py - ny * h) * k)], fill=255)
+
+
+          def ic_gear(up):
+              N, k = icon_canvas()
+              m = Image.new("L", (N, N), 0)
+              d = ImageDraw.Draw(m)
+              cx, cy, r = 84, 100, 50
+              d.ellipse([(cx - r) * k, (cy - r) * k, (cx + r) * k, (cy + r) * k], fill=255)
+              for i in range(10):
+                  a = math.radians(i * 36)
+                  x, y = cx + math.cos(a) * (r + 6), cy + math.sin(a) * (r + 6)
+                  pts = []
+                  for dx, dy in ((-9, -9), (9, -9), (9, 9), (-9, 9)):
+                      ca, sa = math.cos(a), math.sin(a)
+                      pts.append(((x + dx * ca - dy * sa) * k, (y + dx * sa + dy * ca) * k))
+                  d.polygon(pts, fill=255)
+              d.ellipse([(cx - 22) * k, (cy - 22) * k, (cx + 22) * k, (cy + 22) * k], fill=0)
+              # arrow
+              if up:
+                  d.polygon([(168 * k, 46 * k), (194 * k, 86 * k), (142 * k, 86 * k)], fill=255)
+                  d.rectangle([160 * k, 84 * k, 176 * k, 152 * k], fill=255)
+              else:
+                  d.polygon([(168 * k, 154 * k), (194 * k, 114 * k), (142 * k, 114 * k)], fill=255)
+                  d.rectangle([160 * k, 48 * k, 176 * k, 116 * k], fill=255)
+              return metal(m)
+
+
+          def ic_look_back():
+              N, k = icon_canvas()
+              m = Image.new("L", (N, N), 0)
+              d = ImageDraw.Draw(m)
+              arc_arrow(d, k, 100, 104, 62, 200, 470, 18)
+              d.ellipse([84 * k, 88 * k, 116 * k, 120 * k], fill=255)
+              return metal(m)
+
+
+          def ic_rewind():
+              N, k = icon_canvas()
+              m = Image.new("L", (N, N), 0)
+              d = ImageDraw.Draw(m)
+              for ox in (0, 78):
+                  d.polygon([((20 + ox) * k, 100 * k), ((92 + ox) * k, 48 * k), ((92 + ox) * k, 152 * k)], fill=255)
+              return metal(m)
+
+
+          def ic_respawn():
+              N, k = icon_canvas()
+              m = Image.new("L", (N, N), 0)
+              d = ImageDraw.Draw(m)
+              arc_arrow(d, k, 100, 100, 66, 205, 335, 17)
+              arc_arrow(d, k, 100, 100, 66, 25, 155, 17)
+              d.ellipse([84 * k, 84 * k, 116 * k, 116 * k], fill=255)
+              return metal(m)
+
+
+          def ic_minus():
+              N, k = icon_canvas()
+              m = Image.new("L", (N, N), 0)
+              ImageDraw.Draw(m).rounded_rectangle([26 * k, 84 * k, 174 * k, 116 * k], radius=14 * k, fill=255)
+              return metal(m)
+
+
+          def ic_brake_rear():
+              N, k = icon_canvas()
+              m = Image.new("L", (N, N), 0)
+              d = ImageDraw.Draw(m)
+              d.polygon([(46 * k, 150 * k), (150 * k, 70 * k), (170 * k, 94 * k), (66 * k, 174 * k)], fill=255)   # pedal arm
+              d.rounded_rectangle([118 * k, 40 * k, 186 * k, 100 * k], radius=14 * k, fill=255)                   # pad
+              d.ellipse([26 * k, 138 * k, 70 * k, 182 * k], fill=255)
+              img = metal(m)
+              ImageDraw.Draw(img).ellipse([40 * k, 152 * k, 56 * k, 168 * k], fill=(34, 36, 44, 255))
+              return img
+
+
+          ICON_FN.update({"gear_up": lambda: ic_gear(True), "gear_down": lambda: ic_gear(False), "look_back": ic_look_back,
+                          "rewind": ic_rewind, "respawn": ic_respawn, "minus": ic_minus, "brake_rear": ic_brake_rear})
+
+
+          def label(layer, key, text_label, cx, cy, size_letter, size_icon):
+              spec = ICONS.get(key, "")
+              both = spec.endswith("+")
+              name = spec.rstrip("+")
+              if name in ICON_FN:
+                  if both:
+                      text(layer, cx, cy - size_icon * 0.40, text_label, size_letter * 0.5)
+                      paste_icon(layer, name, cx, cy + size_icon * 0.20, size_icon * 0.66)
+                  else:
+                      paste_icon(layer, name, cx, cy, size_icon)
+                      if name == "target":
+                          text(layer, cx, cy + 2, text_label, 52 if len(text_label) < 2 else 44)
+              else:
+                  text(layer, cx, cy + 2, text_label, size_letter)
+
+
+          # ======================================================================
+          #  every key is a glass diamond (no teardrops / pills / arms)
+          # ======================================================================
+          def diamond_key(key, label_txt, pressed, r=122):
+              w = h = 256
+              img = glass(diamond_mask(w, h, 128, 128, r), 1.0, pressed)
+              g = layer_for(img)
+              label(g, key, label_txt, 128, 130, 100 if len(label_txt) < 2 else 78, 138)
+              finish(add_glyphs(img, g), key, w, h, pressed)
+
+
+          def dpad_cluster(pressed_dir=None):
+              """Four touching glass diamonds in the 96 pt D-pad box (384 px): up, left, right, down."""
+              size = 384
+              pos = {"up": (192, 96), "left": (96, 192), "right": (288, 192), "down": (192, 288)}
+              ang = {"up": 0, "right": math.pi / 2, "down": math.pi, "left": -math.pi / 2}
+              base = Image.new("RGBA", (size * SS, size * SS), (0, 0, 0, 0))
+              for name, (cx, cy) in pos.items():
+                  if pressed_dir is not None and name != pressed_dir:
+                      continue
+                  img = glass(diamond_mask(size, size, cx, cy, 90, 7), 0.78, pressed_dir is not None, bezel=12, gap=2.4, rim=5.4, glow=0.3)
+                  g = layer_for(img)
+                  spec = ICONS.get("dpad_" + name, "")
+                  if spec.rstrip("+") in ICON_FN:
+                      paste_icon(g, spec.rstrip("+"), cx, cy, 78)
+                  else:
+                      d = ImageDraw.Draw(g)
+                      ux, uy = math.sin(ang[name]), -math.cos(ang[name])
+                      for off in (4, 32):
+                          chevron(d, cx + ux * (off - 12), cy + uy * (off - 12), ang[name], 22, 10)
+                  base = Image.alpha_composite(base, add_glyphs(img, g))
+              return base
+
+
+          def dpad():
+              size = 384
+              finish(dpad_cluster(), "dpad", size, size)
+              for name in ("up", "right", "down", "left"):
+                  finish(dpad_cluster(name), f"dpad_pressed_{name}", size, size)
+
+
           for pressed in (False, True):
               for n in "abxy":
-                  face_key(n, n.upper(), pressed)
-              click_key("l3", "L3", pressed)
-              click_key("r3", "R3", pressed)
-              drop_key("zl", "ZL", True, pressed)
-              drop_key("l", "L", True, pressed)
-              drop_key("zr", "ZR", False, pressed)
-              drop_key("r", "R", False, pressed)
-              pill_key("plus", "plus", pressed)
-              pill_key("minus", "minus", pressed)
+                  diamond_key(n, n.upper(), pressed)
+              for n in ("l3", "r3", "zl", "zr", "l", "r"):
+                  diamond_key(n, n.upper(), pressed)
+              diamond_key("plus", "+", pressed)
+              diamond_key("minus", "-", pressed)
               stick_knob(pressed)
           dpad()
           stick_ring()
